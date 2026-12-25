@@ -683,6 +683,12 @@ func handleGetTradeHistory(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 港股分流(错票修复 2026-11-14): 分笔暂不实现, 明确报错, 绝不落入 A 股路径(错票)
+	if isHKCode(code) {
+		errorResponse(w, errHKTradeUnsupported)
+		return
+	}
+
 	start := 0
 	if startStr != "" {
 		if v, err := strconv.Atoi(startStr); err == nil && v >= 0 {
@@ -725,6 +731,12 @@ func handleGetMinuteTradeAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 港股分流(错票修复 2026-11-14): 分笔暂不实现, 明确报错, 绝不落入 A 股路径(错票)
+	if isHKCode(code) {
+		errorResponse(w, errHKTradeUnsupported)
+		return
+	}
+
 	var (
 		resp *protocol.TradeResp
 		err  error
@@ -753,6 +765,11 @@ func handleGetTradeHistoryFull(w http.ResponseWriter, r *http.Request) {
 
 	if code == "" {
 		errorResponse(w, "code 为必填参数")
+		return
+	}
+	// 港股分流(错票修复 2026-11-14): 分笔暂不实现, 明确报错, 绝不落入 A 股路径(错票)
+	if isHKCode(code) {
+		errorResponse(w, errHKTradeUnsupported)
 		return
 	}
 	if manager == nil || manager.Workday == nil {
@@ -903,6 +920,24 @@ func handleGetKlineAllTDX(w http.ResponseWriter, r *http.Request) {
 	}
 	limit := parsePositiveInt(r.URL.Query().Get("limit"))
 
+	// 港股分流(错票修复 2026-11-14): 仅支持 day(ExHq 不复权日线), 其余明确报错
+	if isHKCode(code) {
+		if strings.ToLower(klineType) != "day" {
+			errorResponse(w, fmt.Sprintf("港股暂不支持 %s 周期(kline-all 仅支持 day, 分钟级请用 /api/kline?type=minute1)", klineType))
+			return
+		}
+		list, err := hkKlineDayAll(code)
+		if err != nil {
+			errorResponse(w, fmt.Sprintf("获取K线失败: %v", err))
+			return
+		}
+		if limit > 0 && len(list) > limit {
+			list = list[len(list)-limit:]
+		}
+		respondKlineSuccess(w, "tdx-exhq", klineType, list)
+		return
+	}
+
 	list, err := fetchStockKlineAllTDX(code, klineType)
 	if err != nil {
 		errorResponse(w, fmt.Sprintf("获取K线失败: %v", err))
@@ -921,6 +956,12 @@ func handleGetKlineAllTHS(w http.ResponseWriter, r *http.Request) {
 	code := strings.TrimSpace(r.URL.Query().Get("code"))
 	if code == "" {
 		errorResponse(w, "股票代码不能为空")
+		return
+	}
+
+	// 港股分流(错票修复 2026-11-14): THS 源不覆盖港股, 明确报错, 绝不落入 A 股路径(错票)
+	if isHKCode(code) {
+		errorResponse(w, "港股暂无同花顺源(港股无前复权), 请使用 /api/kline-all/tdx 或 /api/kline-history-qfq")
 		return
 	}
 
@@ -1109,6 +1150,12 @@ func handleGetIncome(w http.ResponseWriter, r *http.Request) {
 
 	if code == "" {
 		errorResponse(w, "code 为必填参数")
+		return
+	}
+	// 港股分流(错票修复 2026-11-14): 收益计算依赖 A 股日K路径, 港股进入只会
+	// 拿到错票数据, 明确报错
+	if isHKCode(code) {
+		errorResponse(w, "港股暂不支持收益计算(N日收益依赖 A 股日K与 gbbq, 港股请用 /api/kline-history-qfq 自行计算)")
 		return
 	}
 	if startParam == "" {
@@ -1399,6 +1446,12 @@ func respondKlineSuccess(w http.ResponseWriter, source, klineType string, list [
 			"通达信单次底层请求最多返回 800 条数据，服务端已顺序拼接全量结果",
 			"对于上市时间较长的标的，请预估调用耗时（通常 1-5 秒），客户端可增加超时时间",
 		}
+	case "tdx-exhq":
+		// 港股扩展行情(ExHq)日线, 与 "tdx" 同为 800 条/页拼接 (2026-11-14)
+		meta["batch_limit"] = 800
+		meta["notes"] = []string{
+			"港股走扩展行情(ExHq)不复权日线, 单次底层请求最多 800 条, 服务端已顺序拼接全量结果",
+		}
 	case "ths":
 		meta["batch_limit"] = len(list)
 		meta["notes"] = []string{
@@ -1531,6 +1584,12 @@ func handleGetTurnover(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// 拉取日K线 (不复权,换手率与价格无关)
+	// 港股分流(错票修复 2026-11-14): 此处日K是 A 股标准行情, 港股进入只会拿到
+	// 错票数据, 且 gbbq 股本不覆盖港股 —— 明确报错
+	if isHKCode(code) {
+		errorResponse(w, "港股暂不支持换手率查询(gbbq 股本数据不覆盖港股)")
+		return
+	}
 	klines, err := client.GetKlineDayAll(code)
 	if err != nil {
 		errorResponse(w, fmt.Sprintf("获取K线失败: %v", err))

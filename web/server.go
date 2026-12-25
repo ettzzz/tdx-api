@@ -218,6 +218,13 @@ func handleGetKline(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 港股分流(错票修复 2026-11-14): 5 位港股代码过去会进 A 股标准行情路径,
+	// 被上游补零成 6 位错票(00100 → sz000100)。港股统一走扩展行情(见 server_hk_minute.go)。
+	if isHKCode(code) {
+		handleHKKline(w, code, klineType, r)
+		return
+	}
+
 	var resp *protocol.KlineResp
 	var err error
 
@@ -421,6 +428,12 @@ func handleGetMinute(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// 港股分流(错票修复 2026-11-14): 历史分时走 ExHistMinute, 当日走 ExMinute(扩展行情)
+	if isHKCode(code) {
+		handleHKMinute(w, code, date)
+		return
+	}
+
 	resp, usedDate, err := getMinuteWithFallback(code, date)
 	if err != nil {
 		errorResponse(w, fmt.Sprintf("获取分时数据失败: %v", err))
@@ -449,6 +462,12 @@ func handleGetTrade(w http.ResponseWriter, r *http.Request) {
 	date := r.URL.Query().Get("date")
 	if code == "" {
 		errorResponse(w, "股票代码不能为空")
+		return
+	}
+
+	// 港股分流(错票修复 2026-11-14): 分笔暂不实现, 明确报错, 绝不落入 A 股路径(错票)
+	if isHKCode(code) {
+		errorResponse(w, errHKTradeUnsupported)
 		return
 	}
 
@@ -522,6 +541,12 @@ func handleGetStockInfo(w http.ResponseWriter, r *http.Request) {
 	code := r.URL.Query().Get("code")
 	if code == "" {
 		errorResponse(w, "股票代码不能为空")
+		return
+	}
+
+	// 港股分流(错票修复 2026-11-14): 行情/日K/分时全部走扩展行情
+	if isHKCode(code) {
+		handleHKStockInfo(w, code)
 		return
 	}
 
